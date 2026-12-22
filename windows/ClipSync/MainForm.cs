@@ -10,6 +10,7 @@ public sealed class MainForm : Form
     private readonly ListView _list = new();
 
     public event Action? SettingsRequested;
+    public event Action? QuitRequested;
 
     public MainForm(string deviceName)
     {
@@ -49,6 +50,15 @@ public sealed class MainForm : Form
         };
         settings.Click += (_, _) => SettingsRequested?.Invoke();
 
+        // Quitter reste accessible ici même quand l'icône de la zone de
+        // notification (et son menu « Quitter ») est masquée.
+        var quit = new Button
+        {
+            Text = "Quitter", Location = new Point(172, 340), Size = new Size(120, 34),
+            Anchor = AnchorStyles.Bottom,
+        };
+        quit.Click += (_, _) => QuitRequested?.Invoke();
+
         var close = new Button
         {
             Text = "Fermer", Location = new Point(328, 340), Size = new Size(120, 34),
@@ -56,7 +66,7 @@ public sealed class MainForm : Form
         };
         close.Click += (_, _) => Hide();
 
-        Controls.AddRange(new Control[] { _status, lblThis, lblDevices, _list, settings, close });
+        Controls.AddRange(new Control[] { _status, lblThis, lblDevices, _list, settings, quit, close });
 
         FormClosing += (_, e) =>
         {

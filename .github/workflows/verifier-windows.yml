@@ -1,0 +1,29 @@
+name: Vérifier le client Windows
+
+# Compile le client Windows à chaque proposition de modification, pour attraper
+# une erreur avant la release (qui, elle, ne se déclenche que sur un tag v*).
+on:
+  pull_request:
+    paths:
+      - 'windows/**'
+      - '.github/workflows/verifier-windows.yml'
+  push:
+    branches-ignore: [main]
+    paths:
+      - 'windows/**'
+      - '.github/workflows/verifier-windows.yml'
+
+jobs:
+  compiler:
+    name: Compiler ClipSync
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Compiler
+        working-directory: windows/ClipSync
+        run: dotnet build -c Release

@@ -11,6 +11,7 @@ public sealed class Config
     public string Phrase { get; set; } = ""; // relie les appareils + chiffre ; jamais envoyée telle quelle
     public string DeviceId { get; set; } = "";
     public string DeviceName { get; set; } = Environment.MachineName;
+    public bool HideTrayIcon { get; set; } = false; // icône dans la zone de notification masquée ?
 
     static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
