@@ -13,6 +13,7 @@ public sealed class TrayApp : ApplicationContext
     private readonly NotifyIcon _tray;
     private readonly ClipboardWatcher _watcher;
     private readonly Control _marshal = new();
+    private readonly HotKey _hotkey = new();
 
     private RelayClient? _client;
     private MainForm? _mainForm;
@@ -53,6 +54,9 @@ public sealed class TrayApp : ApplicationContext
         _tray.DoubleClick += (_, _) => ShowMain();
         _tray.BalloonTipClicked += (_, _) => OpenLastFile();
 
+        // Icône masquée : ce raccourci global reste le moyen de rouvrir la fenêtre.
+        _hotkey.Pressed += () => Post(ShowMain);
+
         _watcher = new ClipboardWatcher();
         _watcher.ClipboardChanged += OnLocalClipboardChanged;
 
@@ -62,6 +66,34 @@ public sealed class TrayApp : ApplicationContext
             Post(ShowSettings); // 1er lancement : demander la phrase une fois la boucle démarrée
 
         UpdateTray();
+        ApplyTrayVisibility();
+    }
+
+    // Icône visible (+ menu), ou masquée (+ raccourci global Ctrl+Alt+V pour
+    // rouvrir la fenêtre). Dans les deux cas : aucun script, aucun processus
+    // en plus. Masquer l'icône ne change que l'affichage, pas ce que voient le
+    // Gestionnaire des tâches ou l'antivirus.
+    private void ApplyTrayVisibility()
+    {
+        var hidden = _cfg.HideTrayIcon;
+        _tray.Visible = !hidden;
+        if (hidden)
+        {
+            if (!_hotkey.Register())
+                Console.WriteLine("[ClipSync] Raccourci Ctrl+Alt+V indisponible (déjà pris par une autre app).");
+        }
+        else _hotkey.Unregister();
+    }
+
+    // Avertit l'utilisateur. Icône visible : bulle classique de la zone de
+    // notification. Icône masquée : petite notification « maison » (une icône
+    // masquée ne peut plus afficher de bulle). toastClick : action au clic.
+    private void Notify(string title, string body, int durationMs, Action? toastClick = null)
+    {
+        if (_tray.Visible)
+            _tray.ShowBalloonTip(durationMs, title, body, ToolTipIcon.Info);
+        else
+            Toast.Show(title, body, toastClick, durationMs);
     }
 
     private static bool SafeIsStartupEnabled()
@@ -108,12 +140,14 @@ public sealed class TrayApp : ApplicationContext
         _settingsOpen = true;
         try
         {
-            using var form = new SetupForm(_cfg.Phrase, _cfg.DeviceName);
+            using var form = new SetupForm(_cfg.Phrase, _cfg.DeviceName, _cfg.HideTrayIcon);
             if (form.ShowDialog() == DialogResult.OK)
             {
                 _cfg.Phrase = form.Phrase;
                 _cfg.DeviceName = form.DeviceNameValue;
+                _cfg.HideTrayIcon = form.HideTrayIconValue;
                 _cfg.Save();
+                ApplyTrayVisibility();
                 StartClient(); // reconnexion avec la nouvelle phrase
                 UpdateTray();
                 _mainForm?.SetConnected(false);
@@ -128,6 +162,7 @@ public sealed class TrayApp : ApplicationContext
         {
             _mainForm = new MainForm(_cfg.DeviceName);
             _mainForm.SettingsRequested += ShowSettings;
+            _mainForm.QuitRequested += Quit;
         }
         _mainForm.SetConnected(_connected);
         PushDevices();
@@ -212,8 +247,7 @@ public sealed class TrayApp : ApplicationContext
                 if (string.IsNullOrEmpty(text)) return;
                 _suppressUntil = DateTime.UtcNow.AddMilliseconds(800);
                 Clipboard.SetText(text);
-                _tray.ShowBalloonTip(4000, "ClipSync",
-                    $"Texte reçu de {from} — prêt à coller (Ctrl+V)", ToolTipIcon.Info);
+                Notify("ClipSync", $"Texte reçu de {from} — prêt à coller (Ctrl+V)", 4000);
             }
             else if (type == "image" && clip.TryGetProperty("fileId", out var fid))
             {
@@ -251,8 +285,7 @@ public sealed class TrayApp : ApplicationContext
             using var img = Image.FromStream(ms);
             _suppressUntil = DateTime.UtcNow.AddMilliseconds(800);
             Clipboard.SetImage(img);
-            _tray.ShowBalloonTip(4000, "ClipSync",
-                $"Image reçue de {from} — prête à coller (Ctrl+V)", ToolTipIcon.Info);
+            Notify("ClipSync", $"Image reçue de {from} — prête à coller (Ctrl+V)", 4000);
         }
         catch { }
     }
@@ -270,8 +303,7 @@ public sealed class TrayApp : ApplicationContext
             var path = UniquePath(Path.Combine(dir, safe));
             File.WriteAllBytes(path, bytes);
             _lastSavedFile = path;
-            _tray.ShowBalloonTip(6000, "ClipSync",
-                $"Fichier reçu de {from} : {Path.GetFileName(path)} (cliquer pour ouvrir)", ToolTipIcon.Info);
+            Notify("ClipSync", $"Fichier reçu de {from} : {Path.GetFileName(path)} (cliquer pour ouvrir)", 6000, OpenLastFile);
         }
         catch { }
     }
@@ -334,6 +366,7 @@ public sealed class TrayApp : ApplicationContext
     private void Quit()
     {
         _tray.Visible = false;
+        _hotkey.Dispose();
         _watcher.Dispose();
         _client?.Dispose();
         _mainForm?.Dispose();
