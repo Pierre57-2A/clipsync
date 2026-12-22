@@ -24,6 +24,20 @@ public sealed class TrayApp : ApplicationContext
     private DateTime _suppressUntil = DateTime.MinValue;
     private string? _lastSavedFile;
 
+    // Anti-boucle. Dernier contenu échangé avec les autres appareils (reçu ou
+    // envoyé) : « t:<texte> » ou « i:<empreinte de l'image> ». Le voir revenir
+    // dans le presse-papiers n'est pas une copie de l'utilisateur : on ne le
+    // renvoie pas. Le délai seul (_suppressUntil) ne suffit pas : quand le
+    // presse-papiers est occupé, l'écho arrive après et repart vers l'autre PC,
+    // qui fait pareil, et ainsi de suite.
+    private static readonly TimeSpan EchoWindow = TimeSpan.FromSeconds(10);
+    private string? _lastSig;
+    private DateTime _lastSigAt = DateTime.MinValue;
+
+    private readonly EventWaitHandle _showSignal =
+        new(false, EventResetMode.AutoReset, Program.ShowEventName);
+    private readonly RegisteredWaitHandle _showWait;
+
     public TrayApp()
     {
         _ = _marshal.Handle; // handle UI pour BeginInvoke
@@ -58,6 +72,10 @@ public sealed class TrayApp : ApplicationContext
 
         // Icône masquée : ce raccourci global reste le moyen de rouvrir la fenêtre.
         _hotkey.Pressed += () => Post(ShowMain);
+
+        // ClipSync relancé alors qu'il tourne déjà : on montre la fenêtre.
+        _showWait = ThreadPool.RegisterWaitForSingleObject(
+            _showSignal, (_, _) => Post(ShowMain), null, Timeout.Infinite, executeOnlyOnce: false);
 
         _watcher = new ClipboardWatcher();
         _watcher.ClipboardChanged += OnLocalClipboardChanged;
@@ -266,21 +284,57 @@ public sealed class TrayApp : ApplicationContext
             if (Clipboard.ContainsText())
             {
                 var text = Clipboard.GetText();
-                if (!string.IsNullOrEmpty(text)) _ = _client.SendClipText(text);
+                if (string.IsNullOrEmpty(text)) return;
+                var sig = TextSig(text);
+                if (IsEcho(sig)) return; // ce qu'on vient de recevoir ou d'envoyer
+                Remember(sig);
+                _ = _client.SendClipText(text);
                 return;
             }
 
             if (Clipboard.ContainsImage())
             {
-                using var img = Clipboard.GetImage();
-                if (img is null) return;
-                using var ms = new MemoryStream();
-                img.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
-                var png = ms.ToArray();
-                _ = _client.SendImage(png, img.Width, img.Height); // chiffré dans RelayClient
+                var image = ReadClipboardImage();
+                if (image is null) return;
+                var (png, width, height) = image.Value;
+                var sig = ImageSig(png);
+                if (IsEcho(sig)) return;
+                Remember(sig);
+                _ = _client.SendImage(png, width, height); // chiffré dans RelayClient
             }
         }
         catch { /* presse-papiers verrouillé par une autre app : on ignore */ }
+    }
+
+    private static string TextSig(string text) => "t:" + text;
+
+    private static string ImageSig(byte[] png) =>
+        "i:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(png));
+
+    private void Remember(string sig)
+    {
+        _lastSig = sig;
+        _lastSigAt = DateTime.UtcNow;
+    }
+
+    private bool IsEcho(string sig) => sig == _lastSig && DateTime.UtcNow - _lastSigAt < EchoWindow;
+
+    // Image du presse-papiers en PNG, lue toujours de la même façon pour que
+    // l'empreinte d'une même image soit la même à l'écriture et à la relecture.
+    private static (byte[] Png, int Width, int Height)? ReadClipboardImage()
+    {
+        using var img = Clipboard.GetImage();
+        if (img is null) return null;
+        using var ms = new MemoryStream();
+        img.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+        return (ms.ToArray(), img.Width, img.Height);
+    }
+
+    // Le presse-papiers contient-il déjà ce texte ? (illisible : on dit non)
+    private static bool ClipboardHasText(string text)
+    {
+        try { return Clipboard.ContainsText() && Clipboard.GetText() == text; }
+        catch { return false; }
     }
 
     // ---- Réception : clip reçu du relais ------------------------------------
@@ -297,6 +351,10 @@ public sealed class TrayApp : ApplicationContext
             {
                 var text = _client.DecryptText(t.GetString() ?? "");
                 if (string.IsNullOrEmpty(text)) return;
+                Remember(TextSig(text));
+                // Déjà dans le presse-papiers (souvent un écho de ce qu'on vient
+                // d'envoyer) : rien à écrire, rien à annoncer.
+                if (ClipboardHasText(text)) return;
                 _suppressUntil = DateTime.UtcNow.AddMilliseconds(800);
                 Clipboard.SetText(text);
                 Notify("ClipSync", $"Texte reçu de {from} — prêt à coller (Ctrl+V)", 4000);
@@ -337,6 +395,14 @@ public sealed class TrayApp : ApplicationContext
             using var img = Image.FromStream(ms);
             _suppressUntil = DateTime.UtcNow.AddMilliseconds(800);
             Clipboard.SetImage(img);
+            // Empreinte relue dans le presse-papiers, comme à l'envoi, pour
+            // reconnaître cette image si elle « change » à nouveau.
+            try
+            {
+                var back = ReadClipboardImage();
+                if (back is not null) Remember(ImageSig(back.Value.Png));
+            }
+            catch { }
             Notify("ClipSync", $"Image reçue de {from} — prête à coller (Ctrl+V)", 4000);
         }
         catch { }
@@ -418,6 +484,8 @@ public sealed class TrayApp : ApplicationContext
     private void Quit()
     {
         _tray.Visible = false;
+        _showWait.Unregister(null);
+        _showSignal.Dispose();
         _hotkey.Dispose();
         _watcher.Dispose();
         _client?.Dispose();
