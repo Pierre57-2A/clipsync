@@ -111,6 +111,7 @@ public static class Updater
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
                 FileName = exe,
+                Arguments = Program.AfterUpdateArg, // attend que celui-ci ait quitté
                 UseShellExecute = true,
             });
             return true;
