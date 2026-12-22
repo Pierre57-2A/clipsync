@@ -93,10 +93,11 @@ Toutes les valeurs de contenu (`text`, octets d'image) sont destinées à deveni
 ### `devices` (diffusé à chaque changement de présence + périodiquement)
 ```json
 { "type": "devices", "devices": [ { "deviceId": "...", "name": "...",
-  "platform": "...", "online": true, "lastSeen": 1690000000000, "queued": 0 } ] }
+  "platform": "...", "online": true, "lastSeen": 1690000000000, "queued": 0, "queues": false } ] }
 ```
 La liste **exclut** l'appareil destinataire lui-même.
-`queued` = nombre de clips en attente pour cet appareil.
+`queued` = nombre de clips en attente pour cet appareil. `queues` = le relais garde
+les envois quand il est éteint (`caps: ["queue"]`, §7) ; sinon ils sont perdus.
 
 ### `clip` (relais vers la/les cible(s))
 ```json
