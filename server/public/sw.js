@@ -1,9 +1,9 @@
 // Service worker : met en cache la coquille de l'app (chargement hors-ligne).
 // N'intercepte JAMAIS l'API (/ws, /files, /clip, /health).
-const CACHE = 'clipsync-v18';
+const CACHE = 'clipsync-v19';
 const ASSETS = [
   '/', '/index.html', '/app.js', '/db.js', '/crypto.js', '/styles.css', '/logo.png',
-  '/fonts/plus-jakarta-sans.woff2',
+  '/fonts/figtree.woff2',
   '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png',
 ];
 

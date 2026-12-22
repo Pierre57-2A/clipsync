@@ -94,6 +94,8 @@ export class Registry {
         online: this.isOnline(d),
         lastSeen: d.lastSeen,
         queued: d.queue?.length ?? 0,
+        // Éteint, reçoit-il quand même à son retour ? Oui s'il a demandé la file.
+        queues: !!d.caps?.includes('queue'),
       }));
   }
 

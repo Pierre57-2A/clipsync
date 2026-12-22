@@ -67,16 +67,21 @@ fichiers gardés 7 jours, 100 Mo par fichier, 2 Go au total.
 
 ## Ce que fait la PWA
 
-- **Historique unifié** (reçu + envoyé) avec recherche, vignettes d'images et
-  **retéléchargement des fichiers** — y compris ceux envoyés depuis un autre appareil.
+- **Le fil** : une conversation avec les autres appareils. Reçu à gauche, envoyé à
+  droite, le plus récent en bas. Toucher une bulle copie le texte ou enregistre le
+  fichier.
+- **Un onglet par appareil** : il choisit à la fois ce qu'on lit et à qui on envoie.
+  Un PC Windows éteint ne reçoit pas : l'envoi vers lui est désactivé.
+- **Recherche** dans l'historique, vignettes d'images et **retéléchargement des
+  fichiers**, y compris ceux envoyés depuis un autre appareil.
 - **7 jours glissants** : chaque élément part tout seul 7 jours après son arrivée,
-  sur l'appareil comme sur le relais. Glisser une ligne vers la gauche = supprimer.
+  sur l'appareil comme sur le relais. Glisser une bulle vers la gauche = supprimer.
 - **Une seule phrase de couplage**, la même sur tous les appareils (plus
   d'environnements ni de favoris depuis la v2).
 - **Doublons regroupés** : le client Windows envoie parfois la même copie plusieurs
-  fois d'affilée ; la PWA n'en garde qu'une, marquée « ×N ».
-- **Livraison différée** : un fichier envoyé pendant que l'autre appareil est
-  éteint l'attend et arrive à l'ouverture de la PWA.
+  fois d'affilée ; la PWA n'en garde qu'une, marquée « N fois ».
+- **Livraison différée** : ce qu'un PC envoie pendant que la PWA est fermée
+  l'attend et arrive à son ouverture.
 
 ## Sécurité (feuille de route)
 

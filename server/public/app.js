@@ -6,7 +6,7 @@ const $ = (s) => document.querySelector(s);
 // --- Réglages du comportement ----------------------------------------------
 
 const CFG_KEY = 'clipsync.config';
-const NEWS_KEY = 'clipsync.v2-vu';
+const DEVS_KEY = 'clipsync.appareils';
 
 // 7 jours glissants : chaque élément part 7 jours après son arrivée. Le relais
 // garde les fichiers aussi longtemps, pour qu'une image de la veille s'ouvre.
@@ -27,7 +27,7 @@ const SWIPE_TRIGGER = 88;
 
 // Le client Windows envoie parfois la même copie 2 à 5 fois en une seconde :
 // le même contenu, du même appareil, dans cette fenêtre, compte pour un seul
-// élément (badge « ×3 »).
+// élément (« 3 fois »).
 const DUP_WINDOW = 15_000;
 
 // --- Configuration : une phrase, un appareil --------------------------------
@@ -67,7 +67,7 @@ function loadConfig() {
   try { cfg = JSON.parse(localStorage.getItem(CFG_KEY)); } catch {}
   if (cfg && cfg.deviceId) {
     if (!Array.isArray(cfg.hidden)) cfg.hidden = [];
-    return { cfg, report: null, keepEnvId: null };
+    return { cfg, keepEnvId: null };
   }
 
   let envs = [];
@@ -95,57 +95,60 @@ function loadConfig() {
   localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
   for (const k of ['clipsync.envs', 'clipsync.env', 'clipsync.cfg', 'clipsync.hist']) localStorage.removeItem(k);
 
-  const report = envs.length ? { kept: keep, dropped: envs.filter((e) => e !== keep) } : null;
-  return { cfg, report, keepEnvId: keep?.id ?? null };
+  return { cfg, keepEnvId: keep?.id ?? null };
 }
 
-const { cfg, report, keepEnvId } = loadConfig();
+const { cfg, keepEnvId } = loadConfig();
 if (keepEnvId) db.keepOnlyEnv(keepEnvId);
 const saveCfg = () => localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
 
 // --- État -------------------------------------------------------------------
 
 let entries = [];
-let deviceList = [];
+// Les appareils connus la dernière fois, pour que les onglets soient là dès
+// l'ouverture, avant la réponse du relais.
+let deviceList = lireAppareils();
+let onglet = null; // l'appareil affiché, null = tous : c'est aussi la cible d'un envoi
 let query = '';
+let lien = 'attente'; // 'attente' | 'ok' | 'coupe'
+let envoiEnCours = false;
+let file = Promise.resolve(); // les messages du relais, traités dans l'ordre
 let ws = null;
 let key = null, token = null, acct = null;
 let generation = 0; // invalide les sockets d'une phrase qu'on vient de changer
-let fileTarget = 'all';
 
 const wsURL = (location.protocol === 'https:' ? 'wss' : 'ws') + '://' + location.host + '/ws';
 const httpBase = location.origin;
 
+function lireAppareils() {
+  try {
+    const l = JSON.parse(localStorage.getItem(DEVS_KEY));
+    return Array.isArray(l) ? l.filter((d) => d?.deviceId).map((d) => ({ ...d, online: false })) : [];
+  } catch { return []; }
+}
+
 // --- Petits utilitaires -----------------------------------------------------
 
 const ICONS = {
-  monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>',
-  laptop: '<rect width="18" height="12" x="3" y="4" rx="2"/><line x1="2" x2="22" y1="20" y2="20"/>',
-  phone: '<rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/>',
-  globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
-  copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
-  down: '<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>',
-  open: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
-  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
-  image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
-  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
-  layers: '<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
-  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  ok: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  copy: '<rect x="9" y="9" width="12" height="12" rx="3"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  down: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
+  open: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  image: '<rect width="18" height="18" x="3" y="3" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>',
+  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
 };
-const icon = (n, s = 16, w = 1.9) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
-const platIcon = (p) => (p === 'windows' ? 'monitor' : p === 'mac' ? 'laptop' : p === 'ios' || p === 'android' ? 'phone' : 'globe');
+const icon = (n, s = 22, w = 2) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
 
 function el(tag, cls, html) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
   if (html != null) e.innerHTML = html;
   return e;
-}
-
-function setStatus(text, online, sub = '') {
-  $('#dot').className = 'dot ' + (online ? '' : 'off');
-  $('#statusText').textContent = text;
-  $('#statusSub').textContent = sub;
 }
 
 let toastTimer;
@@ -215,9 +218,8 @@ async function connect() {
   try { ws?.close(); } catch {}
   ws = null;
 
-  if (!cfg.phrase) { setStatus('À configurer', false); openSettings(); return; }
+  if (!cfg.phrase) return;
 
-  setStatus('Connexion…', false);
   await ensureKeys();
   if (mine !== generation) return;
 
@@ -231,16 +233,21 @@ async function connect() {
       // On accepte de recevoir ce qui est arrivé pendant qu'on était fermé.
       caps: ['queue'],
     }));
-    setStatus('Connecté', true);
-    refreshStatusSub();
+    lien = 'ok';
+    renderHead();
   };
   sock.onmessage = (e) => {
     if (mine !== generation) return;
-    try { handle(JSON.parse(e.data)); } catch {}
+    // Un message à la fois : deux copies arrivées dans la même milliseconde
+    // doivent se voir l'une l'autre pour être regroupées.
+    file = file.then(() => handle(JSON.parse(e.data))).catch(() => {});
   };
   sock.onclose = () => {
     if (mine !== generation) return;
-    setStatus('Hors ligne', false);
+    // Une coupure se répare presque toujours au premier essai (iPhone qui se
+    // réveille) : on n'annonce la panne que si cet essai échoue aussi.
+    lien = lien === 'ok' ? 'attente' : 'coupe';
+    renderHead();
     setTimeout(() => { if (mine === generation) connect(); }, 3000);
   };
   sock.onerror = () => {};
@@ -258,12 +265,13 @@ async function handle(msg) {
     case 'welcome':
     case 'devices':
       deviceList = msg.devices || [];
+      localStorage.setItem(DEVS_KEY, JSON.stringify(deviceList));
+      renderHead();
       renderDevices();
-      refreshStatusSub();
       break;
     case 'clip': await onClip(msg); break;
     case 'sent': break;
-    case 'applied': toast(`Collé sur ${msg.by?.name || 'le PC'}`); break;
+    case 'applied': toast(`Prêt à coller sur ${msg.by?.name || 'le PC'}`); break;
     case 'removed': toast('Cet appareil a été retiré depuis un autre'); break;
     case 'error': toast('Erreur : ' + msg.message); break;
   }
@@ -271,16 +279,13 @@ async function handle(msg) {
 
 const visibleDevices = () => {
   const hidden = new Set(cfg.hidden);
-  return deviceList.filter((d) => !hidden.has(d.deviceId));
+  // Toujours dans le même ordre, sinon les onglets bougent à chaque reconnexion.
+  return deviceList.filter((d) => !hidden.has(d.deviceId)).sort((a, b) => (a.name || '').localeCompare(b.name || '', 'fr'));
 };
 
-function refreshStatusSub() {
-  const list = visibleDevices();
-  const online = list.filter((d) => d.online).length;
-  const sub = !list.length ? 'aucun autre appareil'
-    : online ? `${online} appareil${online > 1 ? 's' : ''} en ligne` : 'tes appareils sont hors ligne';
-  setStatus($('#statusText').textContent, !$('#dot').classList.contains('off'), sub);
-}
+// Un appareil éteint ne reçoit que si le relais garde ses envois pour lui : un
+// iPhone oui, un PC Windows non (il colle tout seul ce qu'il reçoit).
+const joignable = (d) => d.online || d.queues;
 
 // --- Réception --------------------------------------------------------------
 
@@ -305,7 +310,6 @@ async function mergeDuplicate(candidate, messageId) {
   if (candidate.fileId) last.dupFileIds = [...(last.dupFileIds || []), candidate.fileId];
   await db.putEntry(last);
   renderList();
-  document.querySelector(`[data-dup="${last.id}"]`)?.classList.add('pop');
   return true;
 }
 
@@ -314,16 +318,15 @@ async function onClip(msg) {
   if (msg.messageId && entries.some((e) => e.msgId === msg.messageId || e.dupIds?.includes(msg.messageId))) return;
 
   const peer = msg.from?.name || 'un appareil';
-  const plat = deviceList.find((d) => d.deviceId === msg.from?.deviceId)?.platform || null;
+  const pid = msg.from?.deviceId || null;
   const ts = msg.ts || Date.now();
 
   if (msg.contentType === 'text') {
     const text = msg.enc === 'v1' ? await decryptText(key, msg.text) : msg.text;
     if (text == null) return;
-    const entry = { dir: 'in', kind: 'text', peer, plat, ts, text, msgId: msg.messageId };
+    const entry = { dir: 'in', kind: 'text', peer, pid, ts, text, msgId: msg.messageId };
     if (await mergeDuplicate(entry, msg.messageId)) return;
-    await addEntry(entry, true);
-    if (!msg.queued) toast('Texte reçu de ' + peer);
+    annoncer(await addEntry(entry, true), msg.queued);
     return;
   }
   if (!msg.fileId) return;
@@ -336,18 +339,25 @@ async function onClip(msg) {
   // Le type réel décide de l'affichage : une image envoyée « en fichier »
   // s'affiche quand même en vignette.
   const partial = {
-    dir: 'in', peer, plat, ts, msgId: msg.messageId,
+    dir: 'in', peer, pid, ts, msgId: msg.messageId,
     kind: mime.startsWith('image/') ? 'image' : 'file',
     filename, size: msg.meta?.size ?? null, dims, mime,
     fileId: msg.fileId, enc: msg.enc,
   };
   if (await mergeDuplicate(partial, msg.messageId)) return;
   const entry = await addEntry(partial, true);
-  if (!msg.queued) toast(`${entry.kind === 'image' ? 'Image reçue' : 'Fichier reçu'} de ${peer}`);
+  annoncer(entry, msg.queued);
 
   if (entry.kind === 'image' && (entry.size == null || entry.size <= AUTO_IMG_MAX)) {
     fetchBytes(entry).then((b) => { if (b) renderList(); });
   }
+}
+
+// La bulle qui se pose suffit quand on la voit ; sinon (remonté dans le fil,
+// autre onglet, recherche) on le dit.
+function annoncer(e, rejeu) {
+  if (rejeu || (colle && visibleEntries().includes(e))) return;
+  toast(`${e.kind === 'text' ? 'Texte reçu' : e.kind === 'image' ? 'Image reçue' : 'Fichier reçu'} de ${e.peer}`);
 }
 
 async function fetchFile(fileId) {
@@ -409,13 +419,15 @@ async function addEntry(partial, fresh = false) {
 }
 
 const imgURLs = new Map();
+const imgEls = new Map(); // l'image d'une bulle est réutilisée d'un rendu à l'autre, sans clignoter
 function forgetUrl(id) {
   const u = imgURLs.get(id);
   if (u) { URL.revokeObjectURL(u); imgURLs.delete(id); }
+  imgEls.delete(id);
 }
 function forgetOrphanUrls() {
   const alive = new Set(entries.map((e) => e.id));
-  for (const id of [...imgURLs.keys()]) if (!alive.has(id)) forgetUrl(id);
+  for (const id of [...imgEls.keys(), ...imgURLs.keys()]) if (!alive.has(id)) forgetUrl(id);
 }
 
 async function reloadEntries() {
@@ -443,7 +455,7 @@ async function removeEntry(entry) {
   await db.deleteEntry(entry.id);
   entries = entries.filter((e) => e.id !== entry.id);
   renderAll();
-  toast('Supprimé');
+  toast('Supprimé partout');
 }
 
 async function purgeOld() {
@@ -453,28 +465,17 @@ async function purgeOld() {
 
 // --- Rendu ------------------------------------------------------------------
 
-function renderAll() {
-  renderRetention();
-  renderList();
-}
+const fil = $('#fil');
+// Collé en bas du fil : ce qui arrive se montre. Remonté dans l'historique : on
+// ne bouge pas sous le doigt.
+let colle = true;
+fil.addEventListener('scroll', () => { colle = fil.scrollHeight - fil.scrollTop - fil.clientHeight < 90; }, { passive: true });
+const enBas = () => { fil.scrollTop = fil.scrollHeight; colle = true; };
+addEventListener('resize', () => { if (colle) enBas(); });
 
-function renderRetention() {
-  const counts = [];
-  for (let i = 6; i >= 0; i--) {
-    const day = new Date(Date.now() - i * DAY).toDateString();
-    counts.push({
-      i,
-      n: entries.filter((e) => new Date(e.ts).toDateString() === day).length,
-      lbl: i === 0 ? 'auj.' : new Date(Date.now() - i * DAY).toLocaleDateString('fr-FR', { weekday: 'short' }).replace('.', ''),
-    });
-  }
-  const max = Math.max(4, ...counts.map((c) => c.n));
-  const stored = entries.filter((e) => e.hasBlob).reduce((n, e) => n + (e.size || 0), 0);
-  $('#ret').innerHTML = `
-    <div class="card-h"><b>7 jours d'historique</b><small>${entries.length} élément${entries.length > 1 ? 's' : ''}${stored ? ' · ' + fmtSize(stored) : ''}</small></div>
-    <div class="cols">${counts.map((c) => `<div class="col ${c.i === 0 ? 'today' : c.i === 6 ? 'old' : ''}"><i style="height:${Math.max(7, (c.n / max) * 100)}%"></i><span>${c.lbl}</span></div>`).join('')}</div>
-    <p class="hint">${icon('clock', 15)}<span>Chaque jour, la journée la plus ancienne (en orange) part toute seule.</span></p>`;
-  $('#histCount').textContent = entries.length ? String(entries.length) : '';
+function renderAll() {
+  renderList();
+  if ($('#settings').open) renderStorage();
 }
 
 function searchText(e) {
@@ -482,114 +483,192 @@ function searchText(e) {
     .filter(Boolean).join(' ').toLowerCase();
 }
 
-function renderList() {
-  const box = $('#list');
+// Les anciens éléments ne connaissent que le nom de l'appareil, pas son identifiant.
+const avec = (e, d) => (e.dir === 'in' ? e.pid === d.deviceId : e.pids?.includes(d.deviceId))
+  || e.peer === d.name || (e.dir === 'out' && !e.pids && e.peer === 'tous');
+
+function visibleEntries() {
   const q = query.trim().toLowerCase();
-  const list = q ? entries.filter((e) => searchText(e).includes(q)) : entries;
+  return entries.filter((e) => (!onglet || avec(e, onglet)) && (!q || searchText(e).includes(q)));
+}
+
+function renderList() {
+  const list = visibleEntries();
+  const y = fil.scrollTop;
   if (!list.length) {
-    box.replaceChildren(el('div', 'empty', q ? 'Aucun résultat.' : 'Rien pour l’instant. Copie du texte, puis touche « Envoyer le presse-papiers ».'));
+    fil.replaceChildren(el('p', 'rien', query.trim() ? 'Rien ne correspond.' : 'Rien pour l’instant. Ce que tu copies sur tes PC arrive ici, et y reste 7 jours.'));
+    freshIds.clear();
     return;
   }
-  const frag = document.createDocumentFragment();
-  let day = null;
-  for (const e of list) {
+  const dernier = list.find((e) => e.dir === 'in')?.id;
+  const mienne = list.some((e) => e.dir === 'out' && freshIds.has(e.id));
+  const jours = new Map();
+  for (const e of [...list].reverse()) { // du plus ancien au plus récent
     const k = new Date(e.ts).toDateString();
-    if (k !== day) {
-      day = k;
-      const group = list.filter((x) => new Date(x.ts).toDateString() === k);
-      const soonest = Math.min(...group.map((x) => x.ts + KEEP_MS - Date.now()));
-      const h = el('div', 'day');
-      h.append(el('b', '', dayLabel(e.ts)), el('small', '', String(group.length)));
-      if (soonest < 2 * DAY) h.append(el('span', 'exp', fmtLeft(soonest)));
-      frag.appendChild(h);
-    }
-    frag.appendChild(renderRow(e));
+    if (!jours.has(k)) jours.set(k, []);
+    jours.get(k).push(e);
   }
-  box.replaceChildren(frag);
+  const frag = document.createDocumentFragment();
+  for (const groupe of jours.values()) {
+    const reste = groupe[0].ts + KEEP_MS - Date.now();
+    frag.appendChild(el('div', 'sep', dayLabel(groupe[0].ts) + (reste < 2 * DAY ? `, <em>${fmtLeft(reste)}</em>` : '')));
+    for (const e of groupe) frag.appendChild(renderBubble(e, e.id === dernier));
+  }
+  fil.replaceChildren(frag);
+  if (colle || mienne) enBas(); else fil.scrollTop = y;
   freshIds.clear();
 }
 
-function actionBtn(cls, html, label, onClick) {
-  const b = el('button', 'cb ' + cls, html);
-  b.type = 'button';
-  if (label) b.setAttribute('aria-label', label);
-  b.onclick = onClick;
-  return b;
+const legende = (e) => [
+  e.dir === 'in' ? e.peer || 'un appareil' : 'à ' + (e.peer || 'tous'),
+  hhmm(e.ts), e.dup > 1 ? `${e.dup} fois` : '',
+].filter(Boolean).join(', ');
+const verbe = (e) => (e.kind === 'text' ? 'Copier' : e.hasBlob ? 'Enregistrer' : e.kind === 'image' ? 'Afficher' : 'Télécharger');
+
+const ouverts = new Set(); // les textes longs dépliés
+
+function renderBubble(e, dernier) {
+  const rang = el('div', 'rg' + (e.dir === 'out' ? ' moi' : '') + (freshIds.has(e.id) ? ' neuf' : ''));
+  rang.dataset.id = e.id;
+  const bu = el('div', 'bu');
+  const q = el('span', 'q');
+  q.textContent = legende(e);
+  const lig = el('div', 'lig');
+  const bul = el('div', 'bul');
+  bul.tabIndex = 0;
+  bul.setAttribute('role', 'button');
+  bul.onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); bul.click(); } if (ev.key === 'Delete') removeEntry(e); };
+  lig.appendChild(bul);
+  bu.append(q, lig);
+
+  // L'action confirme là où on a touché : la légende, et le bouton s'il y en a un.
+  const pr = dernier ? el('button', 'pr') : null;
+  const etat = (txt, ok) => {
+    q.textContent = txt || legende(e);
+    if (pr) pr.innerHTML = icon(ok ? 'ok' : e.kind === 'text' ? 'copy' : 'down', 21, 2.2) + (txt || verbe(e));
+  };
+  let retour;
+  const dire = (txt, ok) => { clearTimeout(retour); etat(txt, ok); if (ok) retour = setTimeout(() => etat(), 1500); };
+  const agir = async () => {
+    if (e.kind === 'text') {
+      try { await navigator.clipboard.writeText(e.text); dire('Copié', true); }
+      catch { toast('Touche encore une fois pour copier'); }
+      return;
+    }
+    if (rang.classList.contains('occupe')) return;
+    rang.classList.add('occupe');
+    dire('Récupération…');
+    const bytes = await getBytes(e);
+    rang.classList.remove('occupe');
+    if (!bytes) { etat(); toast('Indisponible, le fichier a expiré'); return; }
+    if (bul.dataset.vide) { // image pas encore vue : on la montre d'abord
+      delete bul.dataset.vide;
+      poserImage(bul, e);
+      etat();
+      return;
+    }
+    enregistrer(e, bytes);
+    dire('Enregistré', true);
+  };
+  bul.onclick = () => {
+    const sel = getSelection();
+    if (sel.isCollapsed || !bul.contains(sel.anchorNode)) agir(); // un bout de texte choisi au doigt reste choisi
+  };
+
+  if (e.kind === 'text') {
+    bul.textContent = isLink(e.text) ? e.text.trim().replace(/^https?:\/\//i, '').replace(/\/$/, '') : e.text;
+    bul.setAttribute('aria-label', 'Copier : ' + e.text.slice(0, 120));
+    if (isLink(e.text)) bul.classList.add('lien');
+    if (e.text.length > 340 || e.text.split('\n').length > 9) {
+      bul.classList.add('long');
+      const voir = el('button', 'voir');
+      voir.type = 'button';
+      const poser = () => { bul.classList.toggle('tout', ouverts.has(e.id)); voir.textContent = ouverts.has(e.id) ? 'Réduire' : 'Tout afficher'; };
+      voir.onclick = () => { if (!ouverts.delete(e.id)) ouverts.add(e.id); poser(); };
+      poser();
+      bu.appendChild(voir);
+    }
+  } else if (e.kind === 'image') {
+    bul.classList.add('im');
+    bul.setAttribute('aria-label', 'Enregistrer l’image');
+    cadrer(bul, e);
+    if (e.hasBlob) poserImage(bul, e);
+    else {
+      bul.dataset.vide = '1';
+      bul.innerHTML = `<span>${icon('image', 28)}Afficher l’image${e.size ? ', ' + fmtSize(e.size) : ''}</span>`;
+    }
+  } else {
+    bul.classList.add('fi');
+    bul.setAttribute('aria-label', `Enregistrer ${e.filename || 'le fichier'}`);
+    bul.innerHTML = icon('file', 26);
+    const m = el('span'), n = el('b');
+    n.textContent = e.filename || 'fichier';
+    m.append(n, el('small', '', fmtSize(e.size)));
+    bul.appendChild(m);
+  }
+
+  const ouvrir = (cls, html) => {
+    const b = el('button', cls, html);
+    b.type = 'button';
+    b.setAttribute('aria-label', 'Ouvrir le lien');
+    b.onclick = () => window.open(e.text.trim(), '_blank', 'noopener');
+    return b;
+  };
+  const link = e.kind === 'text' && isLink(e.text);
+  if (dernier) {
+    const faire = el('div', 'faire');
+    pr.type = 'button';
+    pr.onclick = agir;
+    etat();
+    faire.appendChild(pr);
+    if (link) faire.appendChild(ouvrir('', icon('open', 19) + 'Ouvrir'));
+    bu.appendChild(faire);
+  } else if (link) lig.appendChild(ouvrir('rond', icon('open', 19)));
+
+  const sup = el('span', 'sup', 'Supprimer');
+  sup.setAttribute('aria-hidden', 'true');
+  rang.append(sup, bu);
+  attachSwipe(rang, bu, e);
+  return rang;
 }
 
-function renderRow(e) {
-  const wrap = el('div', 'row-sw');
-  wrap.appendChild(el('div', 'act-del', 'Supprimer'));
-  const item = el('article', 'clip' + (freshIds.has(e.id) ? ' fresh' : ''));
+// La bulle prend la forme de l'image avant qu'elle soit chargée : le fil ne
+// saute pas. Au-delà de 1,3 fois plus haute que large, elle est recadrée.
+function cadrer(bul, e) {
+  const [w, h] = String(e.wh || e.dims || '').split('x').map(Number);
+  bul.style.aspectRatio = w && h ? String(Math.min(3, Math.max(1 / 1.3, w / h))) : '3 / 2';
+}
 
-  const head = el('div', 'ch');
-  if (e.dir === 'in') {
-    head.append(el('span', 'di', icon(platIcon(e.plat), 13)), el('b', '', ''));
-    head.lastChild.textContent = e.peer || 'un appareil';
-  } else {
-    head.append(el('span', 'di me', icon('phone', 13)), el('b', '', 'Toi'), el('span', 'to', ''));
-    head.lastChild.textContent = '→ ' + (e.peer || 'tous');
+// Les octets ne se chargent que près de l'écran : 7 jours d'images d'un coup,
+// c'est trop pour la mémoire d'un téléphone.
+const guetteur = new IntersectionObserver((vues) => {
+  for (const v of vues) {
+    if (!v.isIntersecting) continue;
+    guetteur.unobserve(v.target);
+    const e = entries.find((x) => x.id === v.target.dataset.id);
+    if (e) imageUrl(e).then((u) => { if (u) v.target.src = u; });
   }
-  head.appendChild(el('time', '', hhmm(e.ts)));
-  if (e.dup > 1) {
-    const d = el('span', 'dup', icon('layers', 11, 2.2) + '×' + e.dup);
-    d.dataset.dup = e.id;
-    d.title = `Envoyé ${e.dup} fois, gardé une fois`;
-    head.appendChild(d);
-  }
-  item.appendChild(head);
+}, { root: fil, rootMargin: '800px 0px' });
 
-  const foot = el('div', 'cf');
-  if (e.kind === 'text') {
-    const body = el('div', 'txt' + (isLink(e.text) ? ' link' : ''));
-    body.textContent = e.text;
-    body.onclick = () => body.classList.toggle('open');
-    item.appendChild(body);
-    foot.appendChild(actionBtn('pri', icon('copy', 14, 2.2) + 'Copier', null, async () => {
-      try { await navigator.clipboard.writeText(e.text); toast('Copié'); }
-      catch { toast('Touche « Copier » à nouveau'); }
-    }));
-    if (isLink(e.text)) foot.appendChild(actionBtn('', icon('open', 14, 2.2) + 'Ouvrir', null, () => window.open(e.text.trim(), '_blank', 'noopener')));
-  } else if (e.kind === 'image') {
-    const cached = imgURLs.get(e.id);
-    if (cached || e.hasBlob) {
-      const img = el('img', 'thumb');
-      img.loading = 'lazy';
-      img.alt = e.filename || 'image';
-      if (cached) img.src = cached;
-      else imageUrl(e).then((u) => { if (u) img.src = u; });
-      item.appendChild(img);
-    } else {
-      // Image trop lourde pour être pré-chargée, ou octets déjà évincés.
-      const ph = el('button', 'ph', icon('image', 18) + `<span>Afficher l’image${e.size ? ' · ' + fmtSize(e.size) : ''}</span>`);
-      ph.type = 'button';
-      ph.onclick = async () => {
-        ph.disabled = true; ph.lastChild.textContent = 'Chargement…';
-        const bytes = await fetchBytes(e);
-        if (!bytes) { ph.disabled = false; ph.lastChild.textContent = 'Indisponible : expiré sur le relais'; return; }
-        renderList();
-      };
-      item.appendChild(ph);
-    }
-    foot.appendChild(actionBtn('pri', icon('down', 14, 2.2) + (e.hasBlob ? 'Enregistrer' : 'Télécharger'), null, (ev) => download(e, ev.currentTarget)));
-  } else {
-    const row = el('div', 'file');
-    const meta = el('span', 'fm');
-    const nm = el('b');
-    nm.textContent = e.filename || 'fichier';
-    meta.append(nm, el('small', '', [fmtSize(e.size), e.hasBlob ? 'sur cet appareil' : e.fileId ? 'sur le relais' : ''].filter(Boolean).join(' · ')));
-    row.append(el('span', 'fi', icon('file', 19)), meta);
-    item.appendChild(row);
-    foot.appendChild(actionBtn('pri', icon('down', 14, 2.2) + (e.hasBlob ? 'Enregistrer' : 'Télécharger'), null, (ev) => download(e, ev.currentTarget)));
+function poserImage(bul, e) {
+  let img = imgEls.get(e.id);
+  if (!img) {
+    img = el('img');
+    img.alt = e.filename || 'image';
+    img.dataset.id = e.id;
+    img.draggable = false;
+    img.onload = () => {
+      const wh = `${img.naturalWidth}x${img.naturalHeight}`;
+      if (e.dims || e.wh || !img.naturalWidth) return;
+      e.wh = wh;
+      db.putEntry(e).catch(() => {});
+      if (img.parentElement) cadrer(img.parentElement, e);
+      if (colle) enBas();
+    };
+    imgEls.set(e.id, img);
   }
-  foot.appendChild(actionBtn('ic', icon('trash', 15), 'Supprimer', () => removeEntry(e)));
-  const left = e.ts + KEEP_MS - Date.now();
-  if (left < 2 * DAY) foot.appendChild(el('span', 'meta soon', fmtLeft(left)));
-  item.appendChild(foot);
-
-  wrap.appendChild(item);
-  attachSwipe(wrap, item, e);
-  return wrap;
+  bul.replaceChildren(img);
+  if (!img.src) guetteur.observe(img);
 }
 
 async function imageUrl(e) {
@@ -601,15 +680,7 @@ async function imageUrl(e) {
   return url;
 }
 
-async function download(entry, btn) {
-  const label = btn.innerHTML;
-  btn.disabled = true;
-  btn.textContent = 'Récupération…';
-  const bytes = await getBytes(entry);
-  btn.disabled = false;
-  btn.innerHTML = label;
-  if (!bytes) { toast('Indisponible : le fichier a expiré sur le relais'); return; }
-
+function enregistrer(entry, bytes) {
   const url = URL.createObjectURL(new Blob([bytes], { type: entry.mime || 'application/octet-stream' }));
   const a = document.createElement('a');
   a.href = url;
@@ -618,25 +689,25 @@ async function download(entry, btn) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 30000);
-  renderList();
 }
 
 // Glisser vers la gauche = supprimer. Relâcher au-delà du seuil déclenche, en
 // deçà ça revient en place.
 function attachSwipe(wrap, item, entry) {
-  let pointer = null, x0 = 0, y0 = 0, dx = 0, axis = null, active = false;
+  let pointer = null, x0 = 0, y0 = 0, dx = 0, axis = null, active = false, bouge = false;
 
   const move = (v) => { item.style.transform = v ? `translateX(${v}px)` : ''; };
   const reset = () => {
     item.style.transition = '';
     move(0);
-    wrap.classList.remove('armed-del', 'dir-left');
+    wrap.classList.remove('arme', 'glisse');
     dx = 0; axis = null; pointer = null;
   };
 
   item.addEventListener('pointerdown', (ev) => {
     if (ev.pointerType === 'mouse' && ev.button !== 0) return;
-    if (ev.target.closest('button, a, input')) return;
+    bouge = false;
+    if (ev.target.closest('button')) return;
     pointer = ev.pointerId; x0 = ev.clientX; y0 = ev.clientY;
     dx = 0; axis = null; active = true;
     item.style.transition = 'none';
@@ -650,13 +721,14 @@ function attachSwipe(wrap, item, entry) {
       if (Math.abs(ev.clientX - x0) < 10 && Math.abs(my) < 10) return;
       if (Math.abs(my) >= Math.abs(ev.clientX - x0)) { active = false; reset(); return; } // c'est un défilement
       axis = 'x';
+      bouge = true;
       try { item.setPointerCapture(pointer); } catch {}
     }
     // Résistance passé le seuil : on sent que l'action est armée.
     dx = -mx > SWIPE_TRIGGER ? -(SWIPE_TRIGGER + (-mx - SWIPE_TRIGGER) * 0.35) : mx;
     move(dx);
-    wrap.classList.toggle('dir-left', dx < 0);
-    wrap.classList.toggle('armed-del', dx < -SWIPE_TRIGGER);
+    wrap.classList.toggle('glisse', dx < 0);
+    wrap.classList.toggle('arme', dx < -SWIPE_TRIGGER);
   });
 
   const finish = (ev) => {
@@ -668,79 +740,94 @@ function attachSwipe(wrap, item, entry) {
   };
   item.addEventListener('pointerup', finish);
   item.addEventListener('pointercancel', () => { active = false; reset(); });
+  // Le relâchement d'un glissement n'est pas un toucher : il ne copie rien.
+  item.addEventListener('click', (ev) => { if (bouge) { bouge = false; ev.stopPropagation(); } }, true);
 }
 
 // --- Appareils ----------------------------------------------------------------
 
+function renderHead() {
+  const list = visibleDevices();
+  // Un appareil affiché peut manquer à la liste (relais qui redémarre) : on reste
+  // dessus, éteint. Revenir à « Tous » enverrait à tout le monde sans le dire.
+  if (onglet) onglet = list.find((d) => d.deviceId === onglet.deviceId) ?? { ...onglet, online: false, queues: false };
+
+  const enLigne = list.filter((d) => d.online);
+  $('#title').textContent = onglet ? onglet.name : 'Tous mes appareils';
+  $('#status').textContent = !navigator.onLine ? 'Pas de réseau'
+    : lien === 'attente' ? 'Connexion…'
+    : lien === 'coupe' ? 'Serveur injoignable, nouvel essai…'
+    : onglet ? (onglet.online ? 'en ligne' : onglet.queues ? 'fermé, recevra en s’ouvrant' : 'éteint')
+    : enLigne.length > 1 ? `${enLigne.length} appareils en ligne`
+    : enLigne.length ? `${enLigne[0].name} en ligne` : 'Aucun appareil en ligne';
+
+  const tabs = $('#tabs');
+  tabs.hidden = !list.length;
+  const tab = (d) => {
+    const on = d ? onglet?.deviceId === d.deviceId : !onglet;
+    const b = el('button', on ? 'on' : '', d ? `<i class="pt${d.online && lien === 'ok' ? '' : ' off'}"></i>` : '');
+    b.type = 'button';
+    b.setAttribute('aria-pressed', String(on));
+    const n = el('span');
+    n.textContent = d ? d.name || '?' : 'Tous';
+    b.appendChild(n);
+    b.onclick = () => { onglet = d; colle = true; renderHead(); renderList(); };
+    return b;
+  };
+  const x = tabs.scrollLeft;
+  tabs.replaceChildren(tab(null), ...list.map(tab));
+  tabs.scrollLeft = x;
+  renderSend();
+}
+
+// Ce que dit le bouton d'envoi : pendant la connexion on peut déjà envoyer, le
+// relais répondra à qui c'est arrivé.
+function renderSend() {
+  const list = visibleDevices();
+  const non = !navigator.onLine ? 'Pas de réseau'
+    : lien === 'coupe' ? 'Serveur injoignable'
+    : lien === 'attente' ? ''
+    : onglet ? (joignable(onglet) ? '' : 'Cet appareil est éteint')
+    : list.some(joignable) ? '' : 'Aucun appareil en ligne';
+  $('#send').disabled = envoiEnCours || !!non;
+  $('#sendFiles').disabled = envoiEnCours || !!non;
+  if (!envoiEnCours) $('#sendLbl').textContent = non || 'Envoyer mon presse-papiers';
+}
+
+let aOublier = null; // « Oublier » demande un second toucher
+
 function renderDevices() {
   const list = visibleDevices();
-
-  // Bandeau du haut : tes autres appareils, puis celui-ci.
-  const chips = list.map((d) => {
-    const b = el('button', 'dv' + (d.online ? '' : ' off'), `<span class="di">${icon(platIcon(d.platform), 15)}<span class="dot ${d.online ? '' : 'off'}"></span></span>`);
-    b.type = 'button';
-    b.appendChild(document.createTextNode(d.name || '?'));
-    b.onclick = () => openDevice(d);
-    return b;
-  });
-  const me = el('button', 'dv me', `<span class="di">${icon(platIcon(detectPlatform()), 15)}</span>`);
-  me.type = 'button';
-  me.append(document.createTextNode(cfg.deviceName), el('small', '', '· toi'));
-  me.onclick = () => toast('C’est cet appareil');
-  $('#devs').replaceChildren(...chips, me);
-
-  // Réglages : la liste avec « Oublier ».
-  const box = $('#cfgDevices');
-  box.replaceChildren();
-  for (const d of list) {
-    const row = el('div', 'row', `<span class="ri">${icon(platIcon(d.platform), 16)}<span class="dot ${d.online ? '' : 'off'}"></span></span>`);
-    const m = el('span', 'rm');
+  $('#cfgDevices').replaceChildren(...list.map((d) => {
+    const row = el('div', 'ap', `<i class="pt${d.online ? '' : ' off'}"></i>`);
     const n = el('b');
     n.textContent = d.name || '?';
-    m.append(n, el('small', '', d.online ? 'en ligne' : d.queued ? `hors ligne · ${d.queued} en attente` : 'hors ligne'));
-    const forget = el('button', 'ra', 'Oublier');
-    forget.type = 'button';
-    forget.onclick = () => removeDevice(d);
-    row.append(m, forget);
-    box.appendChild(row);
-  }
-  if (!list.length) box.appendChild(el('div', 'row', '<span class="rm"><small>Aucun autre appareil avec cette phrase.</small></span>'));
+    const sur = aOublier === d.deviceId;
+    const b = el('button', sur ? 'sur' : '', sur ? 'Oublier vraiment' : 'Oublier');
+    b.type = 'button';
+    b.onclick = () => { if (sur) removeDevice(d); else { aOublier = d.deviceId; renderDevices(); } };
+    row.append(n, b);
+    return row;
+  }));
+  if (!list.length) $('#cfgDevices').appendChild(el('p', '', 'Aucun autre appareil avec cette phrase.'));
 
-  const unhide = $('#cfgUnhide');
-  unhide.hidden = !cfg.hidden.length;
-  unhide.textContent = `Réafficher ${cfg.hidden.length} appareil${cfg.hidden.length > 1 ? 's' : ''} oublié${cfg.hidden.length > 1 ? 's' : ''}`;
+  const n = cfg.hidden.length;
+  $('#cfgUnhide').hidden = !n;
+  $('#cfgUnhide').textContent = `Réafficher ${n > 1 ? `les ${n} appareils oubliés` : 'l’appareil oublié'}`;
 }
 
-function openDevice(d) {
-  $('#devTitle').textContent = d.name || 'Appareil';
-  const info = $('#devInfo');
-  info.innerHTML = `<span class="ri">${icon(platIcon(d.platform), 16)}<span class="dot ${d.online ? '' : 'off'}"></span></span>`;
-  const m = el('span', 'rm');
-  const n = el('b');
-  n.textContent = d.name || '?';
-  m.append(n, el('small', '', d.online ? 'en ligne, reçoit tout de suite' : 'hors ligne, recevra à sa reconnexion'));
-  info.appendChild(m);
-  $('#devSend').textContent = `Envoyer le presse-papiers à ${d.name}`;
-  $('#devSend').onclick = () => { $('#devSheet').close(); sendClipboard(d.deviceId).catch(sendFailed); };
-  $('#devFile').onclick = () => { $('#devSheet').close(); fileTarget = d.deviceId; $('#fileInput').click(); };
-  $('#devForget').onclick = () => { $('#devSheet').close(); removeDevice(d); };
-  $('#devSheet').showModal();
-}
-
-async function removeDevice(d) {
-  const ok = await askConfirm(
-    `Oublier ${d.name} ?`,
-    `Il disparaît de ta liste. S'il tourne encore avec la même phrase, il se reconnectera mais restera masqué ici.`,
-    'Oublier',
-  );
-  if (!ok) return;
+// S'il tourne encore avec la même phrase il se reconnectera, mais reste masqué ici.
+function removeDevice(d) {
+  aOublier = null;
   wsSend({ type: 'remove-device', deviceId: d.deviceId });
   cfg.hidden = [...new Set([...cfg.hidden, d.deviceId])];
   saveCfg();
   deviceList = deviceList.filter((x) => x.deviceId !== d.deviceId);
+  localStorage.setItem(DEVS_KEY, JSON.stringify(deviceList));
+  if (onglet?.deviceId === d.deviceId) onglet = null;
   renderDevices();
-  refreshStatusSub();
-  toast('Appareil oublié');
+  renderHead();
+  renderList();
 }
 
 $('#cfgUnhide').onclick = () => {
@@ -748,23 +835,26 @@ $('#cfgUnhide').onclick = () => {
   saveCfg();
   wsSend({ type: 'list-devices' });
   renderDevices();
-  refreshStatusSub();
+  renderHead();
 };
 
 // --- Envoi ------------------------------------------------------------------
 
 function sending(label, frac) {
-  $('#send').disabled = true;
+  envoiEnCours = true;
+  $('#send').classList.add('prog');
   $('#sendLbl').textContent = label;
   $('#sendFill').style.transform = `scaleX(${frac})`;
+  renderSend();
 }
 function sendingDone() {
-  $('#send').disabled = false;
-  $('#sendLbl').textContent = 'Envoyer le presse-papiers';
+  envoiEnCours = false;
+  $('#send').classList.remove('prog');
   const f = $('#sendFill');
   f.style.transition = 'none';
   f.style.transform = 'scaleX(0)';
   requestAnimationFrame(() => { f.style.transition = ''; });
+  renderSend();
 }
 
 // Upload des octets (déjà chiffrés) via XHR pour avoir la progression.
@@ -790,22 +880,21 @@ async function postClip(payload) {
       headers: { 'content-type': 'application/json', 'x-account-id': acct, 'x-token': token },
       body: JSON.stringify({ ...payload, deviceName: cfg.deviceName, deviceId: cfg.deviceId }),
     });
-    if (res.status === 401) { toast('Phrase incorrecte'); return null; }
-    return await res.json().catch(() => ({}));
-  } catch { toast('Serveur injoignable'); return null; }
+    if (res.status === 401) { toast('Phrase refusée par le serveur'); return null; }
+    if (!res.ok) { toast('Échec de l’envoi'); return null; }
+    return await res.json();
+  } catch { toast('Serveur injoignable, rien n’est parti'); return null; }
 }
 
-function targetLabel(target) {
-  if (target === 'all') return 'tous';
-  return deviceList.find((d) => d.deviceId === target)?.name || 'un appareil';
-}
-
-function toastDelivery(res, target) {
-  if (!res) return;
-  const bits = [];
-  if (res.delivered) bits.push(target === 'all' ? `${res.delivered} appareil${res.delivered > 1 ? 's' : ''}` : targetLabel(target));
-  if (res.queued) bits.push(`${res.queued} en attente`);
-  toast(bits.length ? `Envoyé à ${bits.join(' + ')}` : 'Aucun appareil connu pour l’instant');
+// À qui c'est vraiment arrivé, d'après la réponse du relais. Rien dans le fil
+// si personne ne l'a eu : une bulle affichée est une bulle partie.
+function livraison(res) {
+  if (!res) return null;
+  const recu = [...(res.targets || []), ...(res.queuedTargets || [])];
+  if (!recu.length) { toast('Aucun appareil en ligne, rien n’est parti'); return null; }
+  const noms = visibleDevices().filter((d) => recu.includes(d.deviceId)).map((d) => d.name);
+  if (res.queued && !res.delivered) toast(`${noms[0] || 'L’appareil'} le recevra en s’ouvrant`);
+  return { pids: recu, peer: !noms.length || noms.length === visibleDevices().length && noms.length > 1 ? 'tous' : noms.join(' et ') };
 }
 
 async function sendText(text, target = 'all') {
@@ -818,10 +907,11 @@ async function sendText(text, target = 'all') {
     enc: 'v1',
     targets: target === 'all' ? 'all' : [target],
   });
+  const a = livraison(res);
+  if (!a) { sendingDone(); return; }
   sending('Envoyé', 1);
-  await addEntry({ dir: 'out', kind: 'text', text, peer: targetLabel(target) }, true);
+  await addEntry({ dir: 'out', kind: 'text', text, ...a }, true);
   setTimeout(sendingDone, 350);
-  toastDelivery(res, target);
 }
 
 // `contentType` distingue la source : le presse-papiers voyage en « image »
@@ -837,7 +927,7 @@ async function sendBinary(blob, filename, contentType, target = 'all') {
   sending('Chiffrement…', 0.05);
   const enc = await encryptBytes(key, raw);
 
-  const fileId = await uploadBlob(enc, (p) => sending(`Envoi · ${Math.round(p * 100)} %`, 0.05 + p * 0.9));
+  const fileId = await uploadBlob(enc, (p) => sending(`Envoi, ${Math.round(p * 100)} %`, 0.05 + p * 0.9));
   if (!fileId) { sendingDone(); toast('Échec de l’envoi : ' + filename); return; }
 
   const res = await postClip({
@@ -845,19 +935,19 @@ async function sendBinary(blob, filename, contentType, target = 'all') {
     meta: { filename, size: blob.size },
     targets: target === 'all' ? 'all' : [target],
   });
+  const a = livraison(res);
+  if (!a) { deleteRemote([{ fileId }]); sendingDone(); return; }
   sending('Envoyé', 1);
   const entry = await addEntry({
     dir: 'out', kind: mime.startsWith('image/') ? 'image' : 'file',
-    filename, size: blob.size, mime, fileId, enc: 'v1', peer: targetLabel(target),
+    filename, size: blob.size, mime, fileId, enc: 'v1', ...a,
   }, true);
   await saveBytes(entry, raw); // pour pouvoir le retélécharger depuis l'historique
   renderList();
   setTimeout(sendingDone, 350);
-  toastDelivery(res, target);
 }
 
 async function sendClipboard(target = 'all') {
-  if (!cfg.phrase) { openSettings(); return; }
   try {
     const items = await navigator.clipboard.read();
     for (const item of items) {
@@ -883,114 +973,125 @@ async function sendClipboard(target = 'all') {
     if (txt) { await sendText(txt, target); return; }
     toast('Presse-papiers vide');
   } catch {
-    toast('Réessaie (touche « Coller »), ou passe par le bouton fichier');
+    toast('Réessaie, puis touche « Coller »');
   }
 }
 
 function sendFailed() { sendingDone(); toast('Échec de l’envoi'); }
 
-$('#send').onclick = () => sendClipboard('all').catch(sendFailed);
+const cible = () => onglet?.deviceId ?? 'all';
 
-$('#sendFiles').onclick = () => { if (!cfg.phrase) { openSettings(); return; } fileTarget = 'all'; $('#fileInput').click(); };
+$('#send').onclick = () => sendClipboard(cible()).catch(sendFailed);
+
+$('#sendFiles').onclick = () => $('#fileInput').click();
 $('#fileInput').onchange = async (e) => {
   const files = [...(e.target.files || [])];
   e.target.value = '';
-  if (!files.length) return;
-  const candidates = visibleDevices();
-  if (fileTarget !== 'all' || candidates.length <= 1) {
-    try { for (const f of files) await sendBinary(f, f.name, 'file', fileTarget); } catch { sendFailed(); }
-  } else {
-    openTargetPicker(files, candidates);
-  }
+  const target = cible();
+  try { for (const f of files) await sendBinary(f, f.name, 'file', target); } catch { sendFailed(); }
 };
-
-function openTargetPicker(files, candidates) {
-  const box = $('#targetList');
-  box.replaceChildren();
-  const add = (iconName, label, sub, value) => {
-    const b = el('button', 'row', `<span class="ri">${icon(iconName, 16)}</span>`);
-    b.type = 'button';
-    const m = el('span', 'rm');
-    const n = el('b');
-    n.textContent = label;
-    m.append(n, el('small', '', sub));
-    b.appendChild(m);
-    b.onclick = async () => {
-      $('#targetPicker').close();
-      try { for (const f of files) await sendBinary(f, f.name, 'file', value); } catch { sendFailed(); }
-    };
-    box.appendChild(b);
-  };
-  const online = candidates.filter((d) => d.online).length;
-  $('#targetTitle').textContent = `Envoyer ${files.length > 1 ? files.length + ' fichiers' : files[0].name} à`;
-  add('layers', 'Tous tes appareils', `${online} sur ${candidates.length} en ligne`, 'all');
-  for (const d of candidates) add(platIcon(d.platform), d.name, d.online ? 'en ligne' : 'hors ligne, livré à sa reconnexion', d.deviceId);
-  $('#targetPicker').showModal();
-}
 
 // --- Recherche ----------------------------------------------------------------
 
-$('#searchBtn').onclick = () => {
-  const input = $('#histSearch');
-  input.hidden = !input.hidden;
-  if (input.hidden) { query = ''; input.value = ''; renderList(); }
-  else input.focus();
+function chercher(ouvre) {
+  $('#searchBox').hidden = !ouvre;
+  $('#searchBtn').innerHTML = icon(ouvre ? 'x' : 'search');
+  $('#searchBtn').setAttribute('aria-expanded', String(ouvre));
+  $('#searchBtn').setAttribute('aria-label', ouvre ? 'Fermer la recherche' : 'Chercher');
+  if (ouvre) $('#search').focus({ preventScroll: true });
+  else { query = ''; $('#search').value = ''; colle = true; renderList(); }
+}
+$('#searchBtn').onclick = () => chercher($('#searchBox').hidden);
+$('#search').addEventListener('input', (e) => { query = e.target.value; colle = true; renderList(); });
+$('#search').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); if (e.key === 'Escape') chercher(false); });
+
+// --- Première ouverture -------------------------------------------------------
+
+function montrer() {
+  $('#prem').hidden = !!cfg.phrase;
+  $('#app').hidden = !cfg.phrase;
+  if (!cfg.phrase) return;
+  renderHead();
+  colle = true;
+  renderList();
+}
+
+$('#premGo').textContent = /^(iPhone|iPad|Mac)$/.test(detectDeviceName()) ? `Relier cet ${detectDeviceName()}`.replace('cet Mac', 'ce Mac') : 'Relier cet appareil';
+$('#prem').onsubmit = (e) => {
+  e.preventDefault();
+  const phrase = $('#premPhrase').value;
+  if (!phrase) { $('#premPhrase').focus(); return; }
+  cfg.phrase = phrase;
+  saveCfg();
+  $('#premPhrase').value = '';
+  $('#premPhrase').blur();
+  montrer();
+  connect();
 };
-$('#histSearch').addEventListener('input', (e) => { query = e.target.value; renderList(); });
 
-// --- Feuilles ---------------------------------------------------------------
-
-for (const dlg of document.querySelectorAll('dialog.sheet')) {
-  // Toucher le voile ferme la feuille.
-  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
-  for (const b of dlg.querySelectorAll('[data-close]')) b.addEventListener('click', () => dlg.close());
+for (const b of document.querySelectorAll('[data-eye]')) {
+  b.innerHTML = icon('eye', 21);
+  b.onclick = () => { const i = $('#' + b.dataset.eye); i.type = i.type === 'password' ? 'text' : 'password'; };
 }
-
-function askConfirm(title, body, okLabel = 'Supprimer') {
-  return new Promise((resolve) => {
-    const dlg = $('#confirm');
-    $('#confirmTitle').textContent = title;
-    $('#confirmBody').textContent = body;
-    $('#confirmYes').textContent = okLabel;
-    let answered = false;
-    const close = (val) => { if (answered) return; answered = true; dlg.close(); resolve(val); };
-    $('#confirmYes').onclick = () => close(true);
-    $('#confirmNo').onclick = () => close(false);
-    dlg.addEventListener('close', () => close(false), { once: true });
-    dlg.showModal();
-  });
-}
+$('#searchBtn').innerHTML = icon('search');
+$('#settingsBtn').innerHTML = icon('gear');
+$('#cfgClose').innerHTML = icon('x');
+$('#sendFiles').innerHTML = icon('plus', 24, 2.3);
+$('#searchBox [data-i]').innerHTML = icon('search', 19);
 
 // --- Réglages ---------------------------------------------------------------
 
-function storageNote() {
-  const used = entries.filter((e) => e.hasBlob).reduce((n, e) => n + (e.size || 0), 0);
-  $('#cfgStoreLbl').textContent = `${used ? fmtSize(used) : '0 Mo'} sur 300 Mo`;
-  $('#cfgStoreBar').style.width = Math.min(100, (used / BLOB_CAP) * 100) + '%';
+function renderStorage() {
+  const octets = entries.filter((e) => e.hasBlob).reduce((n, e) => n + (e.size || 0), 0);
+  $('#histTitle').textContent = 'Historique, 7 jours' + (octets ? ', ' + fmtSize(octets) : '');
+  const jours = [6, 5, 4, 3, 2, 1, 0].map((i) => {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    const jour = d.toDateString();
+    return {
+      n: entries.filter((e) => new Date(e.ts).toDateString() === jour).length,
+      lbl: i ? d.toLocaleDateString('fr-FR', { weekday: 'short' }).replace('.', '') : 'auj.',
+    };
+  });
+  const max = Math.max(1, ...jours.map((j) => j.n));
+  $('#ret').innerHTML = jours.map((j) => `<div><i style="height:${Math.max(8, (j.n / max) * 100)}%"></i>${j.lbl}</div>`).join('');
 }
 
-function openSettings() {
-  $('#cfgPhrase').value = cfg.phrase || '';
+const dlg = $('#settings');
+const modifie = () => {
+  $('#cfgSave').hidden = !$('#cfgPhrase').value || ($('#cfgPhrase').value === cfg.phrase && $('#cfgName').value.trim() === cfg.deviceName);
+};
+$('#cfgPhrase').addEventListener('input', modifie);
+$('#cfgName').addEventListener('input', modifie);
+
+$('#settingsBtn').onclick = () => {
+  $('#cfgPhrase').value = cfg.phrase;
   $('#cfgPhrase').type = 'password';
-  $('#cfgName').value = cfg.deviceName || '';
+  $('#cfgName').value = cfg.deviceName;
+  aOublier = null;
+  modifie();
   renderDevices();
-  storageNote();
-  $('#settings').showModal();
-}
-$('#settingsBtn').onclick = openSettings;
-$('#cfgClose').onclick = () => $('#settings').close();
-$('#cfgEye').onclick = () => { const i = $('#cfgPhrase'); i.type = i.type === 'password' ? 'text' : 'password'; };
+  renderStorage();
+  dlg.showModal();
+};
+$('#cfgClose').onclick = () => dlg.close();
+dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); }); // toucher le voile
 
 $('#cfgSave').onclick = async () => {
-  const phrase = $('#cfgPhrase').value;
-  const name = $('#cfgName').value.trim() || detectDeviceName();
-  const changed = phrase !== cfg.phrase || name !== cfg.deviceName;
-  cfg.phrase = phrase;
-  cfg.deviceName = name;
+  if ($('#cfgPhrase').value !== cfg.phrase) {
+    // Une autre phrase, ce sont d'autres appareils.
+    deviceList = [];
+    localStorage.removeItem(DEVS_KEY);
+    onglet = null;
+    lien = 'attente';
+  }
+  cfg.phrase = $('#cfgPhrase').value;
+  cfg.deviceName = $('#cfgName').value.trim() || detectDeviceName();
   saveCfg();
-  renderDevices();
-  $('#settings').close();
-  if (changed) await connect();
+  dlg.close();
+  renderHead();
+  renderList();
+  await connect();
 };
 
 // Vider : il faut maintenir le bouton, pas de suppression sur un simple toucher.
@@ -1024,32 +1125,9 @@ async function clearAll() {
   const n = entries.length;
   deleteRemote(entries);
   await db.clearHistory();
-  for (const id of [...imgURLs.keys()]) forgetUrl(id);
   await reloadEntries();
-  storageNote();
-  toast(n ? `Historique vidé (${n} élément${n > 1 ? 's' : ''})` : 'Historique déjà vide');
-}
-
-// --- Nouveautés (une fois, après le passage à la v2) ------------------------
-
-function showNews() {
-  if (!report || localStorage.getItem(NEWS_KEY)) return;
-  localStorage.setItem(NEWS_KEY, '1');
-  const box = $('#newsList');
-  box.replaceChildren();
-  const add = (keep, title, sub) => {
-    const r = el('div', 'row', `<span class="ri">${icon(keep ? 'phone' : 'trash', 16)}</span>`);
-    const m = el('span', 'rm');
-    const n = el('b');
-    n.textContent = title;
-    m.append(n, el('small', '', sub));
-    r.append(m, el('span', 'tag' + (keep ? '' : ' drop'), keep ? 'Gardé' : 'Retiré'));
-    box.appendChild(r);
-  };
-  if (report.kept) add(true, report.kept.name || 'Principal', `ta phrase et ${entries.length} élément${entries.length > 1 ? 's' : ''} des 7 derniers jours`);
-  for (const e of report.dropped) add(false, e.name || 'Sans nom', 'environnement inutilisé, effacé de cet appareil');
-  if (!report.dropped.length && !report.kept) $('#newsBox').hidden = true;
-  $('#news').showModal();
+  $('#settings').close();
+  toast(n ? 'Historique effacé' : 'Historique déjà vide');
 }
 
 // --- Démarrage --------------------------------------------------------------
@@ -1058,11 +1136,21 @@ function showNews() {
   navigator.storage?.persist?.().catch(() => {});
   await db.purgeBefore(Date.now() - KEEP_MS);
   await reloadEntries();
-  renderDevices();
-  showNews();
+  montrer();
 
   setInterval(purgeOld, 60_000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) purgeOld(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    purgeOld();
+    // Au retour dans l'app, pas d'attente : on se reconnecte tout de suite. Une
+    // connexion encore ouverte est gardée, elle peut avoir des clips à livrer.
+    if (cfg.phrase && (!ws || ws.readyState > 1)) connect();
+  });
+  addEventListener('online', () => {
+    renderHead();
+    if (cfg.phrase && (!ws || ws.readyState > 1)) connect();
+  });
+  addEventListener('offline', renderHead);
 
   if ('serviceWorker' in navigator) {
     // Nouvelle version installée pendant que l'app tourne : on recharge une fois
