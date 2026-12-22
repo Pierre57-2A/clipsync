@@ -9,13 +9,15 @@ public sealed class SetupForm : Form
     private readonly TextBox _name = new();
     private readonly CheckBox _show = new();
     private readonly CheckBox _hideIcon = new();
+    private readonly CheckBox _autoUpdate = new();
 
     public string Phrase => _phrase.Text.Trim();
     public string DeviceNameValue =>
         string.IsNullOrWhiteSpace(_name.Text) ? Environment.MachineName : _name.Text.Trim();
     public bool HideTrayIconValue => _hideIcon.Checked;
+    public bool AutoUpdateValue => _autoUpdate.Checked;
 
-    public SetupForm(string phrase, string deviceName, bool hideTrayIcon)
+    public SetupForm(string phrase, string deviceName, bool hideTrayIcon, bool autoUpdate)
     {
         Text = "ClipSync — Configuration";
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -23,7 +25,7 @@ public sealed class SetupForm : Form
         MaximizeBox = false;
         MinimizeBox = false;
         ShowInTaskbar = true;
-        ClientSize = new Size(444, 360);
+        ClientSize = new Size(444, 392);
         Font = new Font("Segoe UI", 9f);
 
         var info = new Label
@@ -51,8 +53,13 @@ public sealed class SetupForm : Form
         _name.Size = new Size(412, 25);
         _name.Text = deviceName;
 
+        _autoUpdate.Text = "Mises à jour automatiques (recommandé)";
+        _autoUpdate.Location = new Point(16, 228);
+        _autoUpdate.AutoSize = true;
+        _autoUpdate.Checked = autoUpdate;
+
         _hideIcon.Text = "Masquer l'icône (zone de notification, à côté de l'horloge)";
-        _hideIcon.Location = new Point(16, 230);
+        _hideIcon.Location = new Point(16, 256);
         _hideIcon.AutoSize = true;
         _hideIcon.Checked = hideTrayIcon;
 
@@ -60,13 +67,13 @@ public sealed class SetupForm : Form
         {
             Text = "ClipSync continue de tourner, sans icône ni processus en plus.\r\n" +
                    "Raccourci Ctrl+Alt+V : rouvre cette fenêtre (Réglages, Quitter).",
-            Location = new Point(34, 254),
+            Location = new Point(34, 280),
             Size = new Size(394, 42),
             ForeColor = SystemColors.GrayText,
         };
 
-        var ok = new Button { Text = "Enregistrer", Location = new Point(230, 308), Size = new Size(96, 34), DialogResult = DialogResult.OK };
-        var cancel = new Button { Text = "Annuler", Location = new Point(332, 308), Size = new Size(96, 34), DialogResult = DialogResult.Cancel };
+        var ok = new Button { Text = "Enregistrer", Location = new Point(230, 340), Size = new Size(96, 34), DialogResult = DialogResult.OK };
+        var cancel = new Button { Text = "Annuler", Location = new Point(332, 340), Size = new Size(96, 34), DialogResult = DialogResult.Cancel };
         ok.Click += (_, _) =>
         {
             if (Phrase.Length == 0)
@@ -76,7 +83,7 @@ public sealed class SetupForm : Form
             }
         };
 
-        Controls.AddRange(new Control[] { info, lblPhrase, _phrase, _show, lblName, _name, _hideIcon, lblHide, ok, cancel });
+        Controls.AddRange(new Control[] { info, lblPhrase, _phrase, _show, lblName, _name, _autoUpdate, _hideIcon, lblHide, ok, cancel });
         AcceptButton = ok;
         CancelButton = cancel;
     }
