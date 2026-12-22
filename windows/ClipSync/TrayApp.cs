@@ -28,6 +28,7 @@ public sealed class TrayApp : ApplicationContext
     {
         _ = _marshal.Handle; // handle UI pour BeginInvoke
         _cfg = Config.Load();
+        Updater.CleanupLeftovers(); // supprime un ancien .exe laissé par une mise à jour
 
         var startupItem = new ToolStripMenuItem("Lancer au démarrage")
         {
@@ -41,6 +42,7 @@ public sealed class TrayApp : ApplicationContext
         menu.Items.Add(new ToolStripMenuItem("Réglages…", null, (_, _) => ShowSettings()));
         menu.Items.Add(startupItem);
         menu.Items.Add(new ToolStripMenuItem("Ajouter au démarrage (dossier)…", null, (_, _) => OpenStartupFolder()));
+        menu.Items.Add(new ToolStripMenuItem("Rechercher une mise à jour…", null, (_, _) => _ = CheckForUpdatesAsync(prompt: true)));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new ToolStripMenuItem("Quitter", null, (_, _) => Quit()));
 
@@ -67,6 +69,55 @@ public sealed class TrayApp : ApplicationContext
 
         UpdateTray();
         ApplyTrayVisibility();
+
+        if (_cfg.AutoUpdate)
+            _ = CheckForUpdatesAsync(prompt: false); // vérification discrète au lancement
+    }
+
+    // Mise à jour : compare à la dernière release GitHub. prompt=true affiche
+    // aussi « déjà à jour » (vérification manuelle depuis le menu).
+    private async Task CheckForUpdatesAsync(bool prompt)
+    {
+        var release = await Updater.CheckAsync();
+        if (release != null) Post(() => PromptUpdate(release));
+        else if (prompt) Post(() => MessageBox.Show(
+            $"ClipSync est à jour (version {Updater.CurrentVersionString}).",
+            "ClipSync", MessageBoxButtons.OK, MessageBoxIcon.Information));
+    }
+
+    private void PromptUpdate(Updater.ReleaseInfo release)
+    {
+        var answer = MessageBox.Show(
+            $"ClipSync {release.Tag} est disponible (tu as la {Updater.CurrentVersionString}).\r\n\r\n" +
+            "L'installer et redémarrer ClipSync maintenant ?",
+            "ClipSync — mise à jour", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+        if (answer == DialogResult.Yes) _ = ApplyUpdateAsync(release);
+    }
+
+    private async Task ApplyUpdateAsync(Updater.ReleaseInfo release)
+    {
+        var ok = await Updater.DownloadAndApplyAsync(release);
+        if (ok) { Post(Quit); return; } // la nouvelle version est déjà lancée
+        Post(() =>
+        {
+            if (MessageBox.Show(
+                "La mise à jour n'a pas pu s'installer toute seule. Ouvrir la page de téléchargement ?",
+                "ClipSync", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                TryOpen(Updater.ReleasesUrl);
+        });
+    }
+
+    private static void TryOpen(string url)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = url,
+                UseShellExecute = true,
+            });
+        }
+        catch { }
     }
 
     // Icône visible (+ menu), ou masquée (+ raccourci global Ctrl+Alt+V pour
@@ -140,12 +191,13 @@ public sealed class TrayApp : ApplicationContext
         _settingsOpen = true;
         try
         {
-            using var form = new SetupForm(_cfg.Phrase, _cfg.DeviceName, _cfg.HideTrayIcon);
+            using var form = new SetupForm(_cfg.Phrase, _cfg.DeviceName, _cfg.HideTrayIcon, _cfg.AutoUpdate);
             if (form.ShowDialog() == DialogResult.OK)
             {
                 _cfg.Phrase = form.Phrase;
                 _cfg.DeviceName = form.DeviceNameValue;
                 _cfg.HideTrayIcon = form.HideTrayIconValue;
+                _cfg.AutoUpdate = form.AutoUpdateValue;
                 _cfg.Save();
                 ApplyTrayVisibility();
                 StartClient(); // reconnexion avec la nouvelle phrase

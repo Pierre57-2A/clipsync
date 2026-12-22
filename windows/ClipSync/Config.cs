@@ -12,6 +12,7 @@ public sealed class Config
     public string DeviceId { get; set; } = "";
     public string DeviceName { get; set; } = Environment.MachineName;
     public bool HideTrayIcon { get; set; } = false; // icône dans la zone de notification masquée ?
+    public bool AutoUpdate { get; set; } = true; // vérifier les mises à jour au démarrage ?
 
     static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
